@@ -146,6 +146,32 @@ pub(crate) fn evict_on() -> bool {
     })
 }
 
+/// `VICTORY_COLD_INDEXED_EVICT=1` (off by default; needs the marks): slot
+/// eviction lets go of textures picked by index that no shader marked for
+/// `VICTORY_COLD_INDEXED_EVICT_MS` (default 30000, 10000 to 110000, the
+/// frame ring's reach), not the 3 s of `VICTORY_SAMPLED_EVICT`. Without it an
+/// 8 GB card stays ~2 GB over the texture line for good: of ~25,000 idle
+/// textures ~20,000 are shown by such slots and none may go.
+pub(crate) fn cold_evict_ms() -> Option<u64> {
+    static MS: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| {
+        let on = victory_shader::emit::sampled_marks_on()
+            && std::env::var_os("VICTORY_COLD_INDEXED_EVICT").is_some_and(|v| v == "1");
+        on.then(|| {
+            std::env::var("VICTORY_COLD_INDEXED_EVICT_MS")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .unwrap_or(30_000)
+                .clamp(10_000, 110_000)
+        })
+    })
+}
+
+/// Whether slot eviction may take textures picked by index at all.
+pub(crate) fn indexed_evict_on() -> bool {
+    evict_on() || cold_evict_ms().is_some()
+}
+
 /// Slots picked by index that slot eviction put back to null, by index,
 /// with the heaps (addresses) they are of.
 static EVICTED: std::sync::Mutex<std::collections::BTreeMap<u32, Vec<usize>>> =
@@ -303,7 +329,7 @@ fn consume_readback(m: &Marks, frame: u64) {
              slot eviction's last pass: of {blocked} textures shown by a slot shaders pick by index, \
              {cold} were marked by no shader within its idle time ({} MB){}",
             bytes >> 20,
-            if evict_on() {
+            if indexed_evict_on() {
                 format!(
                     "; let go with them (VICTORY_SAMPLED_EVICT=1), since the start: {noted} slots picked by index put back to null, \
                      {queued} of them queued again as a shader read them, {waiting} null now"

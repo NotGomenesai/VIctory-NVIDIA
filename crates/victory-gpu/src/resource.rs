@@ -3979,14 +3979,35 @@ fn dead_rt_reclaimable(
     (is_superseded && idle_superseded) || (is_unmapped && idle_unmapped)
 }
 
+/// The (frame, milliseconds) ring of [`record_frame_ring`], oldest first.
+#[cfg(windows)]
+static FRAME_RING: std::sync::Mutex<std::collections::VecDeque<(u64, u64)>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
+/// The frame before which a slot picked by index must have gone unmarked
+/// by every shader for slot eviction to let its texture go
+/// (`crate::descriptor::evictable_slots`), `None` while none may go.
+/// `VICTORY_SAMPLED_EVICT=1`: `cutoff`, the eviction's own idle time (3 s
+/// over budget). `VICTORY_COLD_INDEXED_EVICT=1` alone: the frame
+/// `VICTORY_COLD_INDEXED_EVICT_MS` back (30 s by default), never later than
+/// `cutoff`, so only textures cold for that long go and the foliage that
+/// flickered with the 3 s of `VICTORY_SAMPLED_EVICT` stays.
+#[cfg(windows)]
+pub(crate) fn indexed_cutoff(cutoff: u64) -> Option<u64> {
+    if crate::sampled::evict_on() {
+        return Some(cutoff);
+    }
+    let ms = crate::sampled::cold_evict_ms()?;
+    let ring = FRAME_RING.lock().unwrap_or_else(|e| e.into_inner());
+    frame_at(&ring, crate::host::now_ms().saturating_sub(ms)).map(|frame| frame.min(cutoff))
+}
+
 /// Records `(frame, now_ms)` at most once per second and returns the frame
 /// number `idle_ms` ago from the 120-second ring, shared by [`slot_evict`] and
 /// [`reclaim_dead_render_targets`].
 #[cfg(windows)]
 fn record_frame_ring(frame: u64, now_ms: u64, idle_ms: u64) -> Option<u64> {
-    static RING: std::sync::Mutex<std::collections::VecDeque<(u64, u64)>> =
-        std::sync::Mutex::new(std::collections::VecDeque::new());
-    let mut ring = RING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut ring = FRAME_RING.lock().unwrap_or_else(|e| e.into_inner());
     // (At most a point a second: the sweep runs at every submission.)
     if ring.back().is_none_or(|&(_, ms)| now_ms >= ms + 1000) {
         ring.push_back((frame, now_ms));

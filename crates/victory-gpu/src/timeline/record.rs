@@ -114,7 +114,40 @@ pub(super) fn thread() -> u32 {
 
 /// Records an event of this thread.
 pub(super) fn put(kind: Kind, name: &'static str, t: (u64, u64), a: u64, b: u64, stack: u32) {
+    if on() {
+        unnamed_is_title();
+    }
     put_of(thread(), kind, name, t, a, b, stack);
+}
+
+/// `VICTORY_TIMELINE_SAMPLE_ALL=1` (off by default): a thread with no name
+/// (the title's own workers; ours, the system's and DirectStorage's are
+/// named) is sampled too, once it records anything.
+fn unnamed_is_title() {
+    static ALL: OnceLock<bool> = OnceLock::new();
+    if !*ALL.get_or_init(|| std::env::var("VICTORY_TIMELINE_SAMPLE_ALL").is_ok_and(|v| v.trim() == "1")) {
+        return;
+    }
+    thread_local!(static SEEN: Cell<bool> = const { Cell::new(false) });
+    if SEEN.with(|s| s.replace(true)) {
+        return;
+    }
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadDescription};
+    // SAFETY: a query of this thread; the text is freed as it asks.
+    let unnamed = unsafe {
+        let mut name = std::ptr::null_mut();
+        if GetThreadDescription(GetCurrentThread(), &mut name) < 0 || name.is_null() {
+            true
+        } else {
+            let empty = *name == 0;
+            LocalFree(name.cast());
+            empty
+        }
+    };
+    if unnamed {
+        title_thread();
+    }
 }
 
 /// Records an event of `thread`.
@@ -347,7 +380,7 @@ pub(crate) fn polled(at: usize, value: u64) {
 }
 
 /// Threads of the title's that submit or present.
-static TITLES: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+static TITLES: [AtomicU32; 16] = [const { AtomicU32::new(0) }; 16];
 
 /// This thread is one of the title's that submit: what it does is sampled.
 #[inline(always)]
